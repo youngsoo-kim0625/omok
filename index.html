@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<!-- saved from url=(0041)file:///C:/Users/aa/Downloads/gomoku.html -->
+<html lang="ko"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>오목</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#f0ece2;font-family:'Segoe UI','Apple SD Gothic Neo',sans-serif;display:flex;justify-content:center;padding:20px 12px;min-height:100vh}
+#app{display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;max-width:580px}
+h1{font-size:20px;font-weight:700;color:#2a2a2a;letter-spacing:.08em}
+.bar{display:flex;align-items:center;gap:6px;width:100%;padding:8px 12px;background:#fff;border-radius:10px;border:1px solid #e0dcd4}
+.bar-label{font-size:12px;color:#777;white-space:nowrap;margin-right:2px}
+.seg-btn{flex:1;padding:6px 4px;font-size:12px;cursor:pointer;border-radius:7px;background:transparent;border:1px solid #ddd;color:#555;transition:all .15s;line-height:1.3}
+.seg-btn:hover{background:#f0ece4}
+.seg-btn.active{background:#2a2a2a;color:#fff;border-color:#2a2a2a}
+#top-bar{display:flex;align-items:center;justify-content:space-between;width:100%;padding:8px 14px;background:#fff;border-radius:10px;border:1px solid #e0dcd4}
+.turn-indicator{display:flex;align-items:center;gap:8px;font-size:14px;color:#444}
+.sdot{width:16px;height:16px;border-radius:50%;display:inline-block;flex-shrink:0}
+.sdot.black{background:#1a1a1a;border:1px solid #555}
+.sdot.white{background:#f5f5f0;border:1.5px solid #aaa}
+#move-count{font-size:13px;color:#aaa}
+#reset-btn{font-size:13px;padding:5px 14px;cursor:pointer;border-radius:7px;background:transparent;border:1px solid #ccc;color:#555}
+#reset-btn:hover{background:#f0ece4}
+#board-wrap{position:relative}
+canvas{display:block;cursor:crosshair;border-radius:6px;box-shadow:0 4px 24px rgba(0,0,0,.18);max-width:100%;height:auto}
+#win-overlay{display:none;position:absolute;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.6);border-radius:6px;align-items:center;justify-content:center;flex-direction:column;gap:16px}
+#win-overlay.show{display:flex}
+#win-msg{font-size:24px;font-weight:700;color:#fff;text-align:center}
+#win-btn{padding:10px 32px;background:#fff;color:#111;border:none;border-radius:8px;font-size:15px;cursor:pointer;font-weight:600}
+#win-btn:hover{background:#f0ece4}
+#thinking{display:none;position:absolute;bottom:12px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.72);color:#fff;font-size:12px;padding:5px 14px;border-radius:20px;white-space:nowrap;pointer-events:none}
+#thinking.show{display:block}
+</style>
+</head>
+<body>
+<div id="app">
+  <h1>오목</h1>
+  <div class="bar">
+    <span class="bar-label">AI 급수</span>
+    <button class="seg-btn" data-lv="1">9급<br><small>입문</small></button>
+    <button class="seg-btn active" data-lv="2">7급<br><small>초급</small></button>
+    <button class="seg-btn" data-lv="3">5급<br><small>중급</small></button>
+    <button class="seg-btn" data-lv="4">3급<br><small>고급</small></button>
+    <button class="seg-btn" data-lv="5">1급<br><small>최강</small></button>
+  </div>
+  <div class="bar">
+    <span class="bar-label">내 색상</span>
+    <button class="seg-btn col-btn active" data-col="1">⚫ 흑 (선공)</button>
+    <button class="seg-btn col-btn" data-col="2">⚪ 백 (후공)</button>
+  </div>
+  <div id="top-bar">
+    <div class="turn-indicator">
+      <span class="sdot black" id="turn-stone"></span>
+      <span id="turn-text">흑 차례 (내 차례)</span>
+    </div>
+    <span id="move-count">0수</span>
+    <button id="reset-btn">새 게임</button>
+  </div>
+  <div id="board-wrap">
+    <canvas id="board" width="564" height="564" style=""></canvas>
+    <div id="thinking" class="">AI 생각 중…</div>
+    <div id="win-overlay" class="">
+      <div id="win-msg">축하해요! 승리! 🎉</div>
+      <button id="win-btn">다시 두기</button>
+    </div>
+  </div>
+</div>
+<script>
+const N=15,CELL=36,PAD=30,DIM=PAD*2+CELL*(N-1);
+const canvas=document.getElementById('board');
+canvas.width=DIM;canvas.height=DIM;
+const ctx=canvas.getContext('2d');
+
+let board,cur,moves,over,winCells,aiLv=1,hCol=1,aCol=2,thinking=false;
+
+/* =========================================================
+   패턴 기반 위협 평가 (완전 재작성)
+   ========================================================= */
+// 방향별 줄 추출
+function getSeq(b,r,c,dr,dc,len){
+  const s=[];
+  for(let i=0;i<len;i++){
+    const nr=r+dr*i,nc=c+dc*i;
+    if(nr<0||nr>=N||nc<0||nc>=N)s.push(-1); // 벽
+    else s.push(b[nr][nc]);
+  }
+  return s;
+}
+
+// 한 방향으로 연속 개수, 양 끝 열림 여부 반환
+// returns {cnt, openL, openR}
+function analyzeDir(b,r,c,dr,dc,player){
+  const opp=player===1?2:1;
+  let cnt=1;
+  let openL=false,openR=false;
+  // 정방향
+  let nr=r+dr,nc=c+dc;
+  while(nr>=0&&nr<N&&nc>=0&&nc<N&&b[nr][nc]===player){cnt++;nr+=dr;nc+=dc;}
+  if(nr>=0&&nr<N&&nc>=0&&nc<N&&b[nr][nc]===0)openR=true;
+  // 역방향
+  nr=r-dr;nc=c-dc;
+  while(nr>=0&&nr<N&&nc>=0&&nc<N&&b[nr][nc]===player){cnt++;nr-=dr;nc-=dc;}
+  if(nr>=0&&nr<N&&nc>=0&&nc<N&&b[nr][nc]===0)openL=true;
+  return{cnt,openL,openR};
+}
+
+// 위협 카운트: 특정 플레이어의 판 전체 위협 구조 분석
+function countThreats(b,player){
+  const dirs=[[0,1],[1,0],[1,1],[1,-1]];
+  let five=0,live4=0,dead4=0,live3=0,dead3=0,live2=0;
+  const visited=new Set();
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    if(b[r][c]!==player)continue;
+    for(const[dr,dc]of dirs){
+      // 줄의 시작점 정규화 (중복 방지)
+      let sr=r,sc=c;
+      while(sr-dr>=0&&sr-dr<N&&sc-dc>=0&&sc-dc<N&&b[sr-dr][sc-dc]===player){sr-=dr;sc-=dc;}
+      const key=`${sr},${sc},${dr},${dc}`;
+      if(visited.has(key))continue;
+      visited.add(key);
+      const{cnt,openL,openR}=analyzeDir(b,sr,sc,dr,dc,player);
+      const opens=openL+openR;
+      if(cnt>=5)five++;
+      else if(cnt===4){if(opens===2)live4++;else if(opens===1)dead4++;}
+      else if(cnt===3){if(opens===2)live3++;else if(opens===1)dead3++;}
+      else if(cnt===2){if(opens===2)live2++;}
+    }
+  }
+  return{five,live4,dead4,live3,dead3,live2};
+}
+
+// 정적 평가 함수
+function evalBoard(b,player){
+  const opp=player===1?2:1;
+  const me=countThreats(b,player);
+  const op=countThreats(b,opp);
+  if(me.five>0)return 10000000;
+  if(op.five>0)return -10000000;
+  let s=0;
+  // 나의 공격 가치
+  s+=me.live4*500000;
+  s+=me.dead4*50000;
+  s+=me.live3*10000;
+  s+=me.dead3*1000;
+  s+=me.live2*200;
+  // 상대 위협 패널티 (방어 중요성)
+  if(op.live4>0)s-=400000;
+  if(op.dead4>0)s-=40000;
+  if(op.live3>=2)s-=50000; // 쌍 3 위협
+  if(op.live3===1)s-=8000;
+  if(op.dead3>0)s-=800;
+  if(op.live2>0)s-=150;
+  return s;
+}
+
+// 후보 수 — 주변 2칸 내, 위협 높은 수 우선 정렬
+function getCandidates(b,player,radius){
+  const opp=player===1?2:1;
+  const set=new Set();
+  for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+    if(!b[r][c])continue;
+    for(let dr=-radius;dr<=radius;dr++)for(let dc=-radius;dc<=radius;dc++){
+      const nr=r+dr,nc=c+dc;
+      if(nr>=0&&nr<N&&nc>=0&&nc<N&&!b[nr][nc])set.add(nr*N+nc);
+    }
+  }
+  if(!set.size)return[[7,7]];
+  // 위협 점수로 정렬 (상위 N개만)
+  const cands=[...set].map(k=>{
+    const r=Math.floor(k/N),c=k%N;
+    // 놓았을 때 즉시 점수
+    b[r][c]=player;
+    const atk=countThreats(b,player);
+    b[r][c]=opp;
+    const def=countThreats(b,opp);
+    b[r][c]=0;
+    let sc=0;
+    if(atk.five)sc+=10000000;
+    if(def.five)sc+=9000000; // 막기
+    sc+=atk.live4*500000+atk.dead4*50000+atk.live3*15000+atk.dead3*1500;
+    sc+=def.live4*400000+def.dead4*40000+def.live3*12000+def.dead3*1200;
+    return{r,c,sc};
+  });
+  cands.sort((a,b)=>b.sc-a.sc);
+  return cands.slice(0,20).map(x=>[x.r,x.c]);
+}
+
+function checkWinBoard(b,r,c,player){
+  const dirs=[[0,1],[1,0],[1,1],[1,-1]];
+  for(const[dr,dc]of dirs){
+    let cells=[[r,c]];
+    for(const d of[-1,1]){let nr=r+dr*d,nc=c+dc*d;while(nr>=0&&nr<N&&nc>=0&&nc<N&&b[nr][nc]===player){cells.push([nr,nc]);nr+=dr*d;nc+=dc*d;}}
+    if(cells.length>=5)return cells;
+  }
+  return null;
+}
+
+// Minimax + Alpha-Beta
+function minimax(b,depth,alpha,beta,maxing,aiP,huP){
+  if(depth===0)return evalBoard(b,aiP);
+  const cands=getCandidates(b,maxing?aiP:huP,2);
+  if(!cands.length)return evalBoard(b,aiP);
+  if(maxing){
+    let best=-Infinity;
+    for(const[r,c]of cands){
+      b[r][c]=aiP;
+      if(checkWinBoard(b,r,c,aiP)){b[r][c]=0;return 10000000-depth;}
+      const v=minimax(b,depth-1,alpha,beta,false,aiP,huP);
+      b[r][c]=0;
+      if(v>best)best=v;
+      alpha=Math.max(alpha,best);
+      if(beta<=alpha)break;
+    }
+    return best;
+  }else{
+    let best=Infinity;
+    for(const[r,c]of cands){
+      b[r][c]=huP;
+      if(checkWinBoard(b,r,c,huP)){b[r][c]=0;return-10000000+depth;}
+      const v=minimax(b,depth-1,alpha,beta,true,aiP,huP);
+      b[r][c]=0;
+      if(v<best)best=v;
+      beta=Math.min(beta,best);
+      if(beta<=alpha)break;
+    }
+    return best;
+  }
+}
+
+function findBestMove(b,aiP,huP,depth){
+  // 즉시 이기는 수
+  for(const[r,c]of getCandidates(b,aiP,2)){
+    b[r][c]=aiP;if(checkWinBoard(b,r,c,aiP)){b[r][c]=0;return[r,c];}b[r][c]=0;
+  }
+  // 즉시 막아야 하는 수 (상대 5목)
+  for(const[r,c]of getCandidates(b,huP,2)){
+    b[r][c]=huP;if(checkWinBoard(b,r,c,huP)){b[r][c]=0;return[r,c];}b[r][c]=0;
+  }
+  // 상대 live4 막기
+  for(const[r,c]of getCandidates(b,huP,2)){
+    b[r][c]=huP;
+    const t=countThreats(b,huP);
+    b[r][c]=0;
+    if(t.live4>0)return[r,c];
+  }
+  let best=-Infinity,bestMove=null;
+  for(const[r,c]of getCandidates(b,aiP,2)){
+    b[r][c]=aiP;
+    const v=minimax(b,depth-1,-Infinity,Infinity,false,aiP,huP);
+    b[r][c]=0;
+    if(v>best){best=v;bestMove=[r,c];}
+  }
+  return bestMove||[7,7];
+}
+
+function doAiMove(){
+  if(over)return;
+  document.getElementById('thinking').classList.add('show');
+  canvas.style.pointerEvents='none';
+  thinking=true;
+  setTimeout(()=>{
+    const configs=[
+      {depth:1,noise:.85},  // 9급
+      {depth:1,noise:.4},   // 7급
+      {depth:2,noise:.1},   // 5급
+      {depth:3,noise:.02},  // 3급
+      {depth:4,noise:0},    // 1급
+    ];
+    const cfg=configs[aiLv-1];
+    let move;
+    if(Math.random()<cfg.noise){
+      const cands=getCandidates(board,aCol,1);
+      move=cands[Math.floor(Math.random()*cands.length)];
+    }else{
+      move=findBestMove(board,aCol,hCol,cfg.depth);
+    }
+    const[r,c]=move;
+    board[r][c]=aCol;moves++;
+    const wc=checkWinBoard(board,r,c,aCol);
+    if(wc){winCells=wc;over=true;draw();document.getElementById('win-msg').textContent='AI 승리 😈';document.getElementById('win-overlay').classList.add('show');}
+    else{cur=hCol;updateUI();draw();}
+    document.getElementById('thinking').classList.remove('show');
+    canvas.style.pointerEvents='';
+    thinking=false;
+  },30);
+}
+
+/* =========================================================
+   렌더링
+   ========================================================= */
+function draw(){
+  ctx.clearRect(0,0,DIM,DIM);
+  // 바둑판
+  ctx.fillStyle='#d4a855';
+  ctx.beginPath();ctx.roundRect(0,0,DIM,DIM,8);ctx.fill();
+  // 나무결 느낌
+  for(let i=0;i<8;i++){
+    ctx.strokeStyle=`rgba(180,120,40,${.04+i*.008})`;
+    ctx.lineWidth=1.5;
+    ctx.beginPath();
+    const y=40+i*60+Math.sin(i)*20;
+    ctx.moveTo(0,y);ctx.bezierCurveTo(DIM*.3,y+8,DIM*.7,y-8,DIM,y);
+    ctx.stroke();
+  }
+  // 격자
+  ctx.strokeStyle='rgba(120,70,20,.6)';ctx.lineWidth=.9;
+  for(let i=0;i<N;i++){
+    const x=PAD+i*CELL,y=PAD+i*CELL;
+    ctx.beginPath();ctx.moveTo(x,PAD);ctx.lineTo(x,PAD+(N-1)*CELL);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(PAD,y);ctx.lineTo(PAD+(N-1)*CELL,y);ctx.stroke();
+  }
+  // 화점
+  [[3,3],[3,7],[3,11],[7,3],[7,7],[7,11],[11,3],[11,7],[11,11]].forEach(([r,c])=>{
+    ctx.fillStyle='rgba(100,55,15,.7)';
+    ctx.beginPath();ctx.arc(PAD+c*CELL,PAD+r*CELL,4,0,Math.PI*2);ctx.fill();
+  });
+  // 돌
+  board.forEach((row,r)=>row.forEach((v,c)=>{
+    if(!v)return;
+    const cx=PAD+c*CELL,cy=PAD+r*CELL;
+    const isWin=winCells.some(([wr,wc])=>wr===r&&wc===c);
+    const R=CELL*.46;
+    // 그림자
+    ctx.beginPath();ctx.arc(cx+2,cy+2,R,0,Math.PI*2);
+    ctx.fillStyle='rgba(0,0,0,.25)';ctx.fill();
+    // 돌 본체
+    const g=ctx.createRadialGradient(cx-R*.35,cy-R*.35,R*.05,cx,cy,R);
+    if(v===1){
+      g.addColorStop(0,'#686868');g.addColorStop(.4,'#222');g.addColorStop(1,'#000');
+    }else{
+      g.addColorStop(0,'#ffffff');g.addColorStop(.5,'#e8e8e0');g.addColorStop(1,'#bbb');
+    }
+    ctx.beginPath();ctx.arc(cx,cy,R,0,Math.PI*2);
+    ctx.fillStyle=g;ctx.fill();
+    // 광택
+    const gl=ctx.createRadialGradient(cx-R*.3,cy-R*.35,0,cx-R*.1,cy-R*.2,R*.6);
+    gl.addColorStop(0,v===1?'rgba(255,255,255,.22)':'rgba(255,255,255,.7)');
+    gl.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.beginPath();ctx.arc(cx,cy,R,0,Math.PI*2);ctx.fillStyle=gl;ctx.fill();
+    // 승리 표시
+    if(isWin){
+      ctx.beginPath();ctx.arc(cx,cy,R*.3,0,Math.PI*2);
+      ctx.fillStyle=v===1?'rgba(100,200,100,.8)':'rgba(50,150,50,.8)';ctx.fill();
+    }
+  }));
+}
+
+function updateUI(){
+  const st=document.getElementById('turn-stone'),tt=document.getElementById('turn-text');
+  const isH=cur===hCol;
+  st.className='sdot '+(cur===1?'black':'white');
+  tt.textContent=(cur===1?'흑':'백')+' 차례'+(isH?' (내 차례)':' (AI)');
+  document.getElementById('move-count').textContent=moves+'수';
+}
+
+function initGame(){
+  board=Array.from({length:N},()=>Array(N).fill(0));
+  cur=1;moves=0;over=false;winCells=[];thinking=false;
+  canvas.style.pointerEvents='';
+  document.getElementById('win-overlay').classList.remove('show');
+  document.getElementById('thinking').classList.remove('show');
+  updateUI();draw();
+  if(hCol===2)setTimeout(doAiMove,400);
+}
+
+canvas.addEventListener('click',e=>{
+  if(over||thinking||cur!==hCol)return;
+  const rect=canvas.getBoundingClientRect();
+  const sx=DIM/rect.width,sy=DIM/rect.height;
+  const c=Math.round(((e.clientX-rect.left)*sx-PAD)/CELL);
+  const r=Math.round(((e.clientY-rect.top)*sy-PAD)/CELL);
+  if(r<0||r>=N||c<0||c>=N||board[r][c])return;
+  board[r][c]=hCol;moves++;
+  const wc=checkWinBoard(board,r,c,hCol);
+  if(wc){winCells=wc;over=true;draw();document.getElementById('win-msg').textContent='축하해요! 승리! 🎉';document.getElementById('win-overlay').classList.add('show');return;}
+  cur=aCol;updateUI();draw();
+  setTimeout(doAiMove,80);
+});
+
+canvas.addEventListener('mousemove',e=>{
+  if(over||thinking||cur!==hCol)return;
+  const rect=canvas.getBoundingClientRect();
+  const sx=DIM/rect.width,sy=DIM/rect.height;
+  const c=Math.round(((e.clientX-rect.left)*sx-PAD)/CELL);
+  const r=Math.round(((e.clientY-rect.top)*sy-PAD)/CELL);
+  draw();
+  if(r>=0&&r<N&&c>=0&&c<N&&!board[r][c]){
+    const cx=PAD+c*CELL,cy=PAD+r*CELL;
+    ctx.beginPath();ctx.arc(cx,cy,CELL*.46,0,Math.PI*2);
+    ctx.fillStyle=hCol===1?'rgba(0,0,0,.22)':'rgba(255,255,255,.35)';ctx.fill();
+  }
+});
+
+document.querySelectorAll('.seg-btn[data-lv]').forEach(b=>{
+  b.addEventListener('click',()=>{
+    document.querySelectorAll('.seg-btn[data-lv]').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');aiLv=+b.dataset.lv;initGame();
+  });
+});
+document.querySelectorAll('.col-btn').forEach(b=>{
+  b.addEventListener('click',()=>{
+    document.querySelectorAll('.col-btn').forEach(x=>x.classList.remove('active'));
+    b.classList.add('active');hCol=+b.dataset.col;aCol=hCol===1?2:1;initGame();
+  });
+});
+document.getElementById('reset-btn').addEventListener('click',initGame);
+document.getElementById('win-btn').addEventListener('click',initGame);
+initGame();
+</script>
+
+
+</body></html>
